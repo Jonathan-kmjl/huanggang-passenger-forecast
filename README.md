@@ -1,132 +1,10 @@
-# Huanggang / Lok Ma Chau passenger forecast
+# 皇崗／落馬洲口岸人次預測
 
-A machine-learning demonstration: forecast daily passenger counts at Huanggang Port (Hong Kong Immigration Department name: Lok Ma Chau) for 1, 2, and 3 days ahead. The served model is LightGBM on CPU. Full tables are in [EVALUATION.md](EVALUATION.md) and [BENCHMARK.md](BENCHMARK.md). Source files are listed in [DATASETS.md](DATASETS.md).
+機器學習示範：預測皇崗口岸（入境處每日統計名稱為落馬洲）未來 1、2、3 日的旅客人次。上線模型為 CPU 上的 LightGBM。完整表格見 [EVALUATION.md](EVALUATION.md) 與 [BENCHMARK.md](BENCHMARK.md)。資料清單見 [DATASETS.md](DATASETS.md)。
 
-Numbers below are from the rerun on 10 December 2026. Every score trains only on days before the test cut. A shuffled split is not used.
+以下數字來自 2026 年 12 月 10 日的重跑。每個分數都只用切割日之前的資料訓練，沒有打亂時間順序。
 
----
-
-## English
-
-### Background and aim
-
-Huanggang is the Shenzhen–Hong Kong land crossing that stays open all night. Futian (Lok Ma Chau Spur Line) closes at 22:30 and Lo Wu closes at midnight, so late passengers are pushed onto Huanggang. On 12 October 2026 the rebuilt Huanggang joint-inspection building opened. In the daily file the control point is `Lok Ma Chau` until that day and `Huanggang` from that day. On 12 October both names have rows. This project sums them into one series.
-
-The aim is a forecast a duty officer or a traveller can use for the next three days: a point forecast and an 80% and 90% band, checked against a same-weekday-last-week baseline, with the opening-week failure stated in numbers.
-
-### Data sources
-
-Training uses official Hong Kong open data. Shenzhen open data needs an account key and is not in this repository.
-
-| Source | Role | Local file |
-| --- | --- | --- |
-| Immigration Department, daily passenger traffic | Target. Arrivals and departures by control point and by Hong Kong residents, Mainland visitors, and other visitors. 1 Jan 2021 – 8 Dec 2026, 64,126 rows. | `data/raw/immd_daily_passenger_traffic_eng.csv` |
-| Immigration Department, 15-minute queue JSON | Live congestion labels. History is not published, so the classifier is not trained. | `CPQueueTimeR.json`, `CPQueueTimeV.json` |
-| Transport Department, tables 8.1(c), 8.2, 8.3 | Monthly vehicles and the Huanggang shuttle. Table 8.2 is a cross-check, not a model feature. The worst Huanggang month through Sep 2026 differs from the daily file by under 0.08%. | `data/raw/td_table81c_*.csv`, `td_table82_*.csv`, `td_table83_*.csv` |
-| Hong Kong Observatory | Sheung Shui daily temperature, headquarters rainfall, tropical-cyclone signals, and a cached 9-day forecast used at inference. | `data/raw/hko_temp/`, `hko_rain/`, `hko_tc_warning_signals.dat`, `hko_9day_forecast.json` |
-| HKMA | Daily CNY/HKD rate, lagged so the forecast does not read the same day. Series currently ends 30 Nov 2026. | `data/raw/hkma_fx_daily.json` |
-| Census and Statistics Department, table 620-67001 | Retail sales, used only as a side study. It is not a forecast feature. | `data/raw/censtatd_table_620-67001_retail_sales.json` |
-
-Ports in the model: Huanggang, Futian, Lo Wu, Shenzhen Bay, Heung Yuen Wai, and Man Kam To. Sha Tau Kok is all zeros in this file. The airport, the express rail, and the Hong Kong–Zhuhai–Macao Bridge are other corridors and are left out of the land-port total.
-
-### What was done to improve the model
-
-The first model was a one-step LightGBM, then a recursive seven-day forecast. That week-ahead path lost to last week, and a share-of-total forecast failed on the cold start. The current pipeline is the result of those checks.
-
-1. **One series across the rename.** `Lok Ma Chau` and `Huanggang` share `port_id=huanggang`. The overlap day is summed.
-2. **Direct horizons instead of recursion.** Separate models for 1, 2, and 3 days ahead. Lags, sister-port volumes, the resident out/in ratio, weather, and FX are shifted by at least that many days. A unit test fails if today's total changes today's lags.
-3. **Log residual against last week.** The target is `log1p(total) - log1p(lag_7)`, with L1 loss and a time-ordered early-stopping tail.
-4. **Regime features.** `is_new_huanggang` and `days_since_new_port_open` start on 12 Oct 2026. Those rows have sample weight 3.
-5. **Cross-port and calendar features.** Sister-port lags and port share, separate Hong Kong and Mainland holiday flags, Sheung Shui temperature, rainfall, cyclone signal, and lagged CNY/HKD.
-6. **Weather at inference comes from a file.** Training uses the historical weather of that day. The live forecast reads `hko_9day_forecast.json`. It does not repeat yesterday's weather and it does not call the network.
-7. **Model choice from a benchmark.** Six models, same cut (11 Nov 2026), same features. The blend did not beat one tree model. Production serves LightGBM only (`direct_lgbm_3d`).
-8. **Split conformal intervals.** The 10/90 and 5/95 quantile models are fit before a 28-day calibration tail. The margin is computed on that tail and applied to those same models. The 90% band is forced to contain the 80% band.
-
-### Results and findings
-
-Holdout: last 28 days, train before 11 Nov 2026. WMAPE is the volume-weighted absolute percentage error. MASE below 1 means the model beats last week on MAE. Coverage is the share of days inside the band.
-
-**Huanggang, served LightGBM, versus same weekday last week**
-
-| Direction | Horizon | WMAPE % | Last week % | MAE (passengers) | MASE | 80% band coverage | 90% band coverage |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Arrival | 1 day | 4.76 | 6.92 | 2,667 | 0.69 | 82.1 | 92.9 |
-| Arrival | 2 days | 6.18 | 6.92 | 3,461 | 0.89 | 78.6 | 100 |
-| Arrival | 3 days | 5.60 | 6.92 | 3,133 | 0.81 | 85.7 | 96.4 |
-| Departure | 1 day | 4.26 | 6.98 | 2,396 | 0.61 | 85.7 | 96.4 |
-| Departure | 2 days | 5.84 | 6.98 | 3,287 | 0.84 | 96.4 | 100 |
-| Departure | 3 days | 5.84 | 6.98 | 3,284 | 0.84 | 92.9 | 100 |
-
-One day ahead, weekday arrival WMAPE is 3.77% and weekend arrival is 6.24%. Weekday departure is 3.34% and weekend departure is 5.77%. Lo Wu is the easiest large port (arrival WMAPE 2.34%). Man Kam To is the hardest (arrival 6.68%) because the counts are small.
-
-**Mean WMAPE across the three horizons, Huanggang, last 28 days**
-
-| Model | Arrival | Departure |
-| --- | ---: | ---: |
-| Same weekday last week | 6.92 | 6.98 |
-| 4-week same-weekday average | 7.49 | 5.31 |
-| Ridge on the log residual | 14.92 | 18.40 |
-| XGBoost | **4.89** | 5.62 |
-| LightGBM (served) | 5.51 | **5.31** |
-| LightGBM + XGBoost + last week | 5.48 | 5.45 |
-
-LightGBM wins departure and wins arrival at one day ahead (4.76% against XGBoost 5.09%). XGBoost wins arrival at two days, so its three-horizon average is lower. One model family is served so the API stays one code path. The blend does not win either direction.
-
-**After the building opened, a true 3-day forecast**
-
-Each window trains only on dates before the window. The mean of nine windows from 11 Nov to 5 Dec 2026:
-
-| Direction | 3-day MAPE % | Last week MAPE % | MAE (passengers) |
-| --- | ---: | ---: | ---: |
-| Arrival | 5.02 | 7.26 | 2,775 |
-| Departure | 4.88 | 6.94 | 2,766 |
-
-**Cold start: train stops on 11 Oct 2026**
-
-| Slice | Arrival WMAPE % | Departure WMAPE % | 80% band coverage, arrival |
-| --- | ---: | ---: | ---: |
-| First 7 days | 38.92 | 43.02 | 0 |
-| After day 7 (51 days) | 7.90 | 6.29 | 68.6 |
-| All 58 new days | 11.21 | 10.69 | 60.3 |
-
-The first week is low by about 39% (arrival) and 43% (departure). Last week is worse still (58% and 53%), because last week is the old building. Once `lag_7` is a new-building day, the model is close to last week and slightly better. Bias stays a few percent low.
-
-Retail sales and northbound Hong Kong-resident departures move only weakly together (correlation about −0.09 to −0.11 at lags of 1–3 months). That relationship is reported and not used as a feature.
-
-### Limitations
-
-- The opening week is not a usable forecast. The point is about 40% low and the 80% band missed every arrival day in that week.
-- The queue classifier has no scored history. The dashboard "best time" bar is a clock rule until about 200 labelled snapshots exist.
-- Shenzhen official tables are not joined. The portal requires an `appKey`.
-- The last 28 days contain no Hong Kong or Mainland public holiday, so that slice is not evidence about Golden Week.
-- The HKMA file ends on 30 Nov 2026, so December forecasts do not see a fresh rate.
-- Sample weight 3 after 12 Oct 2026 is a chosen knob, not a tuned hyperparameter.
-- Two-day and three-day bands often cover 96–100% of days. They are safe and wider than a nominal 80% band.
-- Trained `.joblib` files are not in git (`artifacts/` is ignored). Clone the repo and run `python -m src.train_daily`.
-
-### Future work
-
-- Keep the queue collector until 200 labelled rows, then train the congestion model and replace the clock rule.
-- Add a separate opening-regime forecast, or a wider prior band, for the first 14 days after a level break. Do not claim the first week with the current model.
-- Ablate CNY/HKD and the 9-day weather file. Keep a feature only if holdout WMAPE falls.
-- When the next Mainland golden week sits inside a holdout, publish that slice on its own.
-- Optional: serve XGBoost for arrival only, if a second family is worth the extra deployment.
-
-### Run
-
-```text
-pip install -r requirements.txt
-python -m src.features
-python -m src.collect_weather
-python -m src.collect_fx
-python -m src.train_daily
-python -m src.evaluate
-python -m src.benchmark
-python -m unittest discover -s tests -v
-python -m uvicorn src.api:app --reload
-```
-
-Open http://127.0.0.1:8000/ . `GET /forecast/daily` returns three days by default.
+English report: [Huanggang / Lok Ma Chau passenger forecast](#english).
 
 ---
 
@@ -251,3 +129,126 @@ python -m uvicorn src.api:app --reload
 ```
 
 開啟 http://127.0.0.1:8000/ 。`GET /forecast/daily` 預設返回 3 日。
+
+---
+
+## English
+### Background and aim
+
+Huanggang is the Shenzhen–Hong Kong land crossing that stays open all night. Futian (Lok Ma Chau Spur Line) closes at 22:30 and Lo Wu closes at midnight, so late passengers are pushed onto Huanggang. On 12 October 2026 the rebuilt Huanggang joint-inspection building opened. In the daily file the control point is `Lok Ma Chau` until that day and `Huanggang` from that day. On 12 October both names have rows. This project sums them into one series.
+
+The aim is a forecast a duty officer or a traveller can use for the next three days: a point forecast and an 80% and 90% band, checked against a same-weekday-last-week baseline, with the opening-week failure stated in numbers.
+
+### Data sources
+
+Training uses official Hong Kong open data. Shenzhen open data needs an account key and is not in this repository.
+
+| Source | Role | Local file |
+| --- | --- | --- |
+| Immigration Department, daily passenger traffic | Target. Arrivals and departures by control point and by Hong Kong residents, Mainland visitors, and other visitors. 1 Jan 2021 – 8 Dec 2026, 64,126 rows. | `data/raw/immd_daily_passenger_traffic_eng.csv` |
+| Immigration Department, 15-minute queue JSON | Live congestion labels. History is not published, so the classifier is not trained. | `CPQueueTimeR.json`, `CPQueueTimeV.json` |
+| Transport Department, tables 8.1(c), 8.2, 8.3 | Monthly vehicles and the Huanggang shuttle. Table 8.2 is a cross-check, not a model feature. The worst Huanggang month through Sep 2026 differs from the daily file by under 0.08%. | `data/raw/td_table81c_*.csv`, `td_table82_*.csv`, `td_table83_*.csv` |
+| Hong Kong Observatory | Sheung Shui daily temperature, headquarters rainfall, tropical-cyclone signals, and a cached 9-day forecast used at inference. | `data/raw/hko_temp/`, `hko_rain/`, `hko_tc_warning_signals.dat`, `hko_9day_forecast.json` |
+| HKMA | Daily CNY/HKD rate, lagged so the forecast does not read the same day. Series currently ends 30 Nov 2026. | `data/raw/hkma_fx_daily.json` |
+| Census and Statistics Department, table 620-67001 | Retail sales, used only as a side study. It is not a forecast feature. | `data/raw/censtatd_table_620-67001_retail_sales.json` |
+
+Ports in the model: Huanggang, Futian, Lo Wu, Shenzhen Bay, Heung Yuen Wai, and Man Kam To. Sha Tau Kok is all zeros in this file. The airport, the express rail, and the Hong Kong–Zhuhai–Macao Bridge are other corridors and are left out of the land-port total.
+
+### What was done to improve the model
+
+The first model was a one-step LightGBM, then a recursive seven-day forecast. That week-ahead path lost to last week, and a share-of-total forecast failed on the cold start. The current pipeline is the result of those checks.
+
+1. **One series across the rename.** `Lok Ma Chau` and `Huanggang` share `port_id=huanggang`. The overlap day is summed.
+2. **Direct horizons instead of recursion.** Separate models for 1, 2, and 3 days ahead. Lags, sister-port volumes, the resident out/in ratio, weather, and FX are shifted by at least that many days. A unit test fails if today's total changes today's lags.
+3. **Log residual against last week.** The target is `log1p(total) - log1p(lag_7)`, with L1 loss and a time-ordered early-stopping tail.
+4. **Regime features.** `is_new_huanggang` and `days_since_new_port_open` start on 12 Oct 2026. Those rows have sample weight 3.
+5. **Cross-port and calendar features.** Sister-port lags and port share, separate Hong Kong and Mainland holiday flags, Sheung Shui temperature, rainfall, cyclone signal, and lagged CNY/HKD.
+6. **Weather at inference comes from a file.** Training uses the historical weather of that day. The live forecast reads `hko_9day_forecast.json`. It does not repeat yesterday's weather and it does not call the network.
+7. **Model choice from a benchmark.** Six models, same cut (11 Nov 2026), same features. The blend did not beat one tree model. Production serves LightGBM only (`direct_lgbm_3d`).
+8. **Split conformal intervals.** The 10/90 and 5/95 quantile models are fit before a 28-day calibration tail. The margin is computed on that tail and applied to those same models. The 90% band is forced to contain the 80% band.
+
+### Results and findings
+
+Holdout: last 28 days, train before 11 Nov 2026. WMAPE is the volume-weighted absolute percentage error. MASE below 1 means the model beats last week on MAE. Coverage is the share of days inside the band.
+
+**Huanggang, served LightGBM, versus same weekday last week**
+
+| Direction | Horizon | WMAPE % | Last week % | MAE (passengers) | MASE | 80% band coverage | 90% band coverage |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Arrival | 1 day | 4.76 | 6.92 | 2,667 | 0.69 | 82.1 | 92.9 |
+| Arrival | 2 days | 6.18 | 6.92 | 3,461 | 0.89 | 78.6 | 100 |
+| Arrival | 3 days | 5.60 | 6.92 | 3,133 | 0.81 | 85.7 | 96.4 |
+| Departure | 1 day | 4.26 | 6.98 | 2,396 | 0.61 | 85.7 | 96.4 |
+| Departure | 2 days | 5.84 | 6.98 | 3,287 | 0.84 | 96.4 | 100 |
+| Departure | 3 days | 5.84 | 6.98 | 3,284 | 0.84 | 92.9 | 100 |
+
+One day ahead, weekday arrival WMAPE is 3.77% and weekend arrival is 6.24%. Weekday departure is 3.34% and weekend departure is 5.77%. Lo Wu is the easiest large port (arrival WMAPE 2.34%). Man Kam To is the hardest (arrival 6.68%) because the counts are small.
+
+**Mean WMAPE across the three horizons, Huanggang, last 28 days**
+
+| Model | Arrival | Departure |
+| --- | ---: | ---: |
+| Same weekday last week | 6.92 | 6.98 |
+| 4-week same-weekday average | 7.49 | 5.31 |
+| Ridge on the log residual | 14.92 | 18.40 |
+| XGBoost | **4.89** | 5.62 |
+| LightGBM (served) | 5.51 | **5.31** |
+| LightGBM + XGBoost + last week | 5.48 | 5.45 |
+
+LightGBM wins departure and wins arrival at one day ahead (4.76% against XGBoost 5.09%). XGBoost wins arrival at two days, so its three-horizon average is lower. One model family is served so the API stays one code path. The blend does not win either direction.
+
+**After the building opened, a true 3-day forecast**
+
+Each window trains only on dates before the window. The mean of nine windows from 11 Nov to 5 Dec 2026:
+
+| Direction | 3-day MAPE % | Last week MAPE % | MAE (passengers) |
+| --- | ---: | ---: | ---: |
+| Arrival | 5.02 | 7.26 | 2,775 |
+| Departure | 4.88 | 6.94 | 2,766 |
+
+**Cold start: train stops on 11 Oct 2026**
+
+| Slice | Arrival WMAPE % | Departure WMAPE % | 80% band coverage, arrival |
+| --- | ---: | ---: | ---: |
+| First 7 days | 38.92 | 43.02 | 0 |
+| After day 7 (51 days) | 7.90 | 6.29 | 68.6 |
+| All 58 new days | 11.21 | 10.69 | 60.3 |
+
+The first week is low by about 39% (arrival) and 43% (departure). Last week is worse still (58% and 53%), because last week is the old building. Once `lag_7` is a new-building day, the model is close to last week and slightly better. Bias stays a few percent low.
+
+Retail sales and northbound Hong Kong-resident departures move only weakly together (correlation about −0.09 to −0.11 at lags of 1–3 months). That relationship is reported and not used as a feature.
+
+### Limitations
+
+- The opening week is not a usable forecast. The point is about 40% low and the 80% band missed every arrival day in that week.
+- The queue classifier has no scored history. The dashboard "best time" bar is a clock rule until about 200 labelled snapshots exist.
+- Shenzhen official tables are not joined. The portal requires an `appKey`.
+- The last 28 days contain no Hong Kong or Mainland public holiday, so that slice is not evidence about Golden Week.
+- The HKMA file ends on 30 Nov 2026, so December forecasts do not see a fresh rate.
+- Sample weight 3 after 12 Oct 2026 is a chosen knob, not a tuned hyperparameter.
+- Two-day and three-day bands often cover 96–100% of days. They are safe and wider than a nominal 80% band.
+- Trained `.joblib` files are not in git (`artifacts/` is ignored). Clone the repo and run `python -m src.train_daily`.
+
+### Future work
+
+- Keep the queue collector until 200 labelled rows, then train the congestion model and replace the clock rule.
+- Add a separate opening-regime forecast, or a wider prior band, for the first 14 days after a level break. Do not claim the first week with the current model.
+- Ablate CNY/HKD and the 9-day weather file. Keep a feature only if holdout WMAPE falls.
+- When the next Mainland golden week sits inside a holdout, publish that slice on its own.
+- Optional: serve XGBoost for arrival only, if a second family is worth the extra deployment.
+
+### Run
+
+```text
+pip install -r requirements.txt
+python -m src.features
+python -m src.collect_weather
+python -m src.collect_fx
+python -m src.train_daily
+python -m src.evaluate
+python -m src.benchmark
+python -m unittest discover -s tests -v
+python -m uvicorn src.api:app --reload
+```
+
+Open http://127.0.0.1:8000/ . `GET /forecast/daily` returns three days by default.
