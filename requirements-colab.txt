@@ -1,0 +1,6 @@
+# Colab / optional only. Do not install this set on the local CPU path.
+# Chronos-Bolt small fits in 8 GB VRAM. TimesFM may not.
+chronos-forecasting
+torch
+timesfm
+prophet

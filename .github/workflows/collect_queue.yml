@@ -1,0 +1,30 @@
+name: collect-queue
+
+on:
+  schedule:
+    # GitHub may delay or skip this. It is not a real-time feed.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Append one snapshot
+        env:
+          WRITE_SQLITE: "0"
+        run: python -m src.collect_queue
+      - name: Commit snapshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/raw/queue_snapshots.csv
+          git diff --cached --quiet || git commit -m "collect queue snapshot"
+          git push

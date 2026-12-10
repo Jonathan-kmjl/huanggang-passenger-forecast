@@ -1,0 +1,11 @@
+pandas
+numpy
+lightgbm
+scikit-learn
+shap
+matplotlib
+fastapi
+uvicorn
+pydantic
+holidays
+joblib

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Huanggang crossing</title>
+  <style>
+    :root { color-scheme: light; }
+    body { margin: 0; font: 16px/1.45 system-ui, sans-serif; background: #f4f1ea; color: #1c1915; }
+    main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+    h1 { font-size: 1.6rem; margin: 0 0 4px; }
+    h2 { font-size: 1.05rem; margin: 28px 0 8px; }
+    p.note { margin: 0 0 16px; color: #4a453c; }
+    button { font: inherit; border: 1px solid #1c1915; background: #fff; padding: 6px 12px; margin-right: 8px; }
+    button[aria-pressed="true"] { background: #1c1915; color: #fff; }
+    table { width: 100%; border-collapse: collapse; background: #fff; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e4dfd4; }
+    .chip { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #ece7dc; }
+    .Normal { background: #d9ead3; }
+    .Busy { background: #ffe2a8; }
+    .VeryBusy { background: #f4c7c3; }
+    .bar { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; margin-top: 8px; }
+    .bar i { display: block; height: 28px; background: #d9d3c7; }
+    .bar i.on { background: #1c1915; }
+    .forecast { display: grid; gap: 6px; }
+    .forecast div { display: grid; grid-template-columns: 110px 1fr 220px; gap: 8px; align-items: center; }
+    .track { position: relative; background: #e4dfd4; height: 14px; }
+    .track span.pt { display: block; height: 14px; background: #1c1915; }
+    .track span.band { position: absolute; top: 0; height: 14px; background: rgba(28, 25, 21, 0.25); }
+    .meta { font-size: 0.85rem; color: #4a453c; background: #ece7dc; padding: 8px 12px; border-radius: 6px; margin-bottom: 12px; }
+    #msg { color: #7a1f1f; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Huanggang crossing</h1>
+  <p class="note">Lok Ma Chau in the daily file. Huanggang (HGP) in the live queue file.</p>
+  <div class="meta" id="meta">Loading model &amp; local data audit status...</div>
+  <div>
+    <button type="button" id="dep" aria-pressed="true">Departure</button>
+    <button type="button" id="arr" aria-pressed="false">Arrival</button>
+  </div>
+  <p id="msg"></p>
+
+  <h2>Live status</h2>
+  <table id="live"><thead><tr><th>Port</th><th>Residents out</th><th>Residents in</th><th>Visitors out</th><th>Visitors in</th></tr></thead><tbody></tbody></table>
+
+  <h2>Best time to cross</h2>
+  <p id="best"></p>
+  <div class="bar" id="bar"></div>
+
+  <h2>3-day volume</h2>
+  <div class="forecast" id="forecast"></div>
+</main>
+<script>
+const state = { direction: "Departure" };
+const chip = (label) => `<span class="chip ${String(label).replace(/\s/g, "")}">${label}</span>`;
+
+function setDirection(direction) {
+  state.direction = direction;
+  document.getElementById("dep").setAttribute("aria-pressed", String(direction === "Departure"));
+  document.getElementById("arr").setAttribute("aria-pressed", String(direction === "Arrival"));
+  load();
+}
+
+async function load() {
+  const msg = document.getElementById("msg");
+  msg.textContent = "";
+  const live = await fetch("/live/status").then((r) => r.json());
+  const body = document.querySelector("#live tbody");
+  const want = new Set(["huanggang", "futian", "shenzhen_bay"]);
+  body.innerHTML = live.ports.filter((p) => want.has(p.port_id)).map((p) =>
+    `<tr><td>${p.name}</td><td>${chip(p.resident_departure_label)}</td><td>${chip(p.resident_arrival_label)}</td><td>${chip(p.visitor_departure_label)}</td><td>${chip(p.visitor_arrival_label)}</td></tr>`
+  ).join("");
+
+  const rec = await fetch(`/recommend/cross?direction=${state.direction}&traveler_group=resident`).then((r) => r.json());
+  document.getElementById("best").textContent = `${rec.best_port} at ${rec.best_time}. ${rec.reason}`;
+  const hours = rec.bar.map((s) => Number(s.at.slice(11, 13)));
+  const bestHour = Number(rec.best_time.slice(11, 13));
+  document.getElementById("bar").innerHTML = hours.map((h) => `<i class="${h === bestHour ? "on" : ""}" title="${h}:00"></i>`).join("");
+
+  const info = await fetch("/model/info").then((r) => r.json()).catch(() => null);
+  if (info) {
+    const dm = info.daily_models?.[state.direction];
+    const mName = dm ? `${dm.method} (train_end ${dm.train_end})` : "not trained";
+    const wx = info.local_weather_forecast_days ? `HKO 9d cache: ${info.local_weather_range.join("→")}` : "HKO 9d cache: none";
+    const fx = info.local_fx_days ? `HKMA FX: ${info.local_fx_days}d` : "HKMA FX: none";
+    const qr = info.queue_model_ready ? "Queue model: active" : `Queue model: collecting (${info.queue_snapshots_collected}/${info.queue_snapshots_required} rows)`;
+    document.getElementById("meta").textContent = `Model: ${mName} · ${wx} · ${fx} · ${qr}`;
+  }
+
+  const forecast = await fetch(`/forecast/daily?direction=${state.direction}&days=3&port_id=huanggang`);
+  const box = document.getElementById("forecast");
+  if (!forecast.ok) {
+    box.innerHTML = "";
+    msg.textContent = (await forecast.json()).detail;
+    return;
+  }
+  const data = await forecast.json();
+  const max = Math.max(...data.points.map((p) => p.yhat_high), 1);
+  box.innerHTML = data.points.map((p) => {
+    const loPct = Math.round(100 * p.yhat_low / max);
+    const hiPct = Math.round(100 * p.yhat_high / max);
+    const ptPct = Math.round(100 * p.yhat / max);
+    return `<div><span>${p.date}</span><div class="track"><span class="band" style="left:${loPct}%;width:${Math.max(1, hiPct - loPct)}%"></span><span class="pt" style="width:${ptPct}%"></span></div><span>${Math.round(p.yhat).toLocaleString()} (${Math.round(p.yhat_low).toLocaleString()}–${Math.round(p.yhat_high).toLocaleString()})</span></div>`;
+  }).join("");
+}
+
+document.getElementById("dep").onclick = () => setDirection("Departure");
+document.getElementById("arr").onclick = () => setDirection("Arrival");
+load();
+</script>
+</body>
+</html>
